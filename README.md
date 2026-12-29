@@ -37,6 +37,17 @@ A WordPress plugin that turns a page into a searchable catalog of 11,220 WordPre
 
 `assets/catalog.json` contains 11,220 items (7,556 plugins, 3,672 themes) with name, slug, category and category names, fetched from the public WorldPressIT sitemap/REST API. The search UI does instant multi-token substring search with a fuzzy fallback, All/Themes/Plugins filters, result counts and 50-per-page pagination — no external libraries.
 
+## Import / Export
+
+**WP Admin → Free Theme Plugin → Import / Export**
+
+- **Full backup ZIP** — all requests/user data, tracking allowances, settings and the actual library ZIP files. Use it to move or restore the whole system.
+- **Data JSON** — all user data and settings without the library files.
+- **Requests CSV** — spreadsheet-friendly export of all requester data.
+- **Import** accepts the ZIP, JSON or CSV. *Merge* adds new records and skips duplicates (nothing deleted); *Replace all* wipes current data first for a full restore and requires a confirmation tick.
+
+Exports contain personal data and download-token hashes — keep them private.
+
 ## Requirements
 
 - WordPress 6.0+

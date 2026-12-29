@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       AB Free Theme Plugin
  * Description:       Searchable catalog of WordPress themes and plugins with a free request system: visitors request an item, the admin uploads the ZIP once, and the system emails a private expiring download link. Repeat requests for the same item are delivered automatically from the file library.
- * Version:           1.1.1
+ * Version:           1.2.0
  * Author:            AB Siddik Shakib
  * Author URI:        https://absiddikshakib.com/
  * Requires at least: 6.0
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'ABFTP_VERSION', '1.1.1' );
+define( 'ABFTP_VERSION', '1.2.0' );
 define( 'ABFTP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ABFTP_URL', plugin_dir_url( __FILE__ ) );
 
@@ -39,6 +39,8 @@ class AB_Free_Theme_Plugin {
 		add_action( 'admin_init', array( __CLASS__, 'register_settings' ) );
 		add_action( 'admin_post_abftp_upload', array( __CLASS__, 'handle_upload' ) );
 		add_action( 'admin_post_abftp_action', array( __CLASS__, 'handle_admin_action' ) );
+		add_action( 'admin_post_abftp_export', array( __CLASS__, 'handle_export' ) );
+		add_action( 'admin_post_abftp_import', array( __CLASS__, 'handle_import' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'admin_assets' ) );
 
 		add_action( 'abftp_daily_cleanup', array( __CLASS__, 'cleanup' ) );
@@ -659,6 +661,7 @@ class AB_Free_Theme_Plugin {
 		add_submenu_page( 'abftp-requests', __( 'Requests', 'ab-free-theme-plugin' ), __( 'Requests', 'ab-free-theme-plugin' ), 'manage_options', 'abftp-requests', array( __CLASS__, 'admin_requests_page' ) );
 		add_submenu_page( 'abftp-requests', __( 'File Library', 'ab-free-theme-plugin' ), __( 'File Library', 'ab-free-theme-plugin' ), 'manage_options', 'abftp-library', array( __CLASS__, 'admin_library_page' ) );
 		add_submenu_page( 'abftp-requests', __( 'Tracking', 'ab-free-theme-plugin' ), __( 'Tracking', 'ab-free-theme-plugin' ), 'manage_options', 'abftp-tracking', array( __CLASS__, 'admin_tracking_page' ) );
+		add_submenu_page( 'abftp-requests', __( 'Import / Export', 'ab-free-theme-plugin' ), __( 'Import / Export', 'ab-free-theme-plugin' ), 'manage_options', 'abftp-import-export', array( __CLASS__, 'admin_import_export_page' ) );
 		add_submenu_page( 'abftp-requests', __( 'Settings', 'ab-free-theme-plugin' ), __( 'Settings', 'ab-free-theme-plugin' ), 'manage_options', 'abftp-settings', array( __CLASS__, 'admin_settings_page' ) );
 	}
 
@@ -693,10 +696,25 @@ class AB_Free_Theme_Plugin {
 			'error'     => __( 'Something went wrong. Check the file is a valid ZIP and try again.', 'ab-free-theme-plugin' ),
 			'no_file'   => __( 'No file was selected, or the upload exceeded the server limit.', 'ab-free-theme-plugin' ),
 			'not_zip'   => __( 'Only .zip files are accepted.', 'ab-free-theme-plugin' ),
+			'import_bad_file' => __( 'Import failed: that file is not a valid AB Free Theme Plugin export (.zip, .json or .csv). Nothing was imported.', 'ab-free-theme-plugin' ),
+			'import_confirm'  => __( 'Replace all needs the confirmation checkbox ticked. Nothing was imported.', 'ab-free-theme-plugin' ),
 		);
 		$code = sanitize_key( wp_unslash( $_GET['abftp_msg'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( 'imported' === $code ) {
+			$imp_r = isset( $_GET['imp_r'] ) ? absint( $_GET['imp_r'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$imp_f = isset( $_GET['imp_f'] ) ? absint( $_GET['imp_f'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$imp_s = isset( $_GET['imp_s'] ) ? absint( $_GET['imp_s'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html( sprintf(
+				/* translators: 1: requests imported, 2: files imported, 3: skipped */
+				__( 'Import complete: %1$d requests and %2$d library files imported, %3$d skipped (duplicates or invalid).', 'ab-free-theme-plugin' ),
+				$imp_r,
+				$imp_f,
+				$imp_s
+			) ) . '</p></div>';
+			return;
+		}
 		if ( isset( $messages[ $code ] ) ) {
-			$class = in_array( $code, array( 'error', 'no_file', 'not_zip' ), true ) ? 'notice-error' : 'notice-success';
+			$class = in_array( $code, array( 'error', 'no_file', 'not_zip', 'import_bad_file', 'import_confirm' ), true ) ? 'notice-error' : 'notice-success';
 			echo '<div class="notice ' . esc_attr( $class ) . ' is-dismissible"><p>' . esc_html( $messages[ $code ] ) . '</p></div>';
 		}
 	}
@@ -1008,6 +1026,400 @@ class AB_Free_Theme_Plugin {
 		echo '</tbody></table>';
 		submit_button();
 		echo '</form></div>';
+	}
+
+	/* ------------------------------------------------------- import/export */
+
+	private static function export_data() {
+		global $wpdb;
+		$t        = self::tables();
+		$requests = $wpdb->get_results( "SELECT * FROM {$t['requests']} ORDER BY id ASC", ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$files    = $wpdb->get_results( "SELECT * FROM {$t['files']} ORDER BY id ASC", ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		foreach ( $files as &$file ) {
+			$file['archive_path'] = 'files/' . $file['item_slug'] . '.zip';
+			unset( $file['file_path'] );
+		}
+		unset( $file );
+		return array(
+			'plugin'         => 'ab-free-theme-plugin',
+			'format_version' => 1,
+			'plugin_version' => ABFTP_VERSION,
+			'exported_at'    => gmdate( 'c' ),
+			'site_url'       => home_url( '/' ),
+			'settings'       => self::settings(),
+			'allowances'     => (array) get_option( 'abftp_allowances', array() ),
+			'requests'       => $requests,
+			'files'          => $files,
+		);
+	}
+
+	public static function admin_import_export_page() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		global $wpdb;
+		$t             = self::tables();
+		$request_count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$t['requests']}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$file_count    = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$t['files']}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$people_count  = (int) $wpdb->get_var( "SELECT COUNT(DISTINCT email) FROM {$t['requests']}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+
+		echo '<div class="wrap"><h1>' . esc_html__( 'Free Theme Plugin — Import / Export', 'ab-free-theme-plugin' ) . '</h1>';
+		self::admin_notice();
+		echo '<p>' . sprintf(
+			/* translators: 1: requests, 2: people, 3: library files */
+			esc_html__( 'Current data: %1$d requests from %2$d people, %3$d files in the library.', 'ab-free-theme-plugin' ),
+			$request_count,
+			$people_count,
+			$file_count
+		) . '</p>';
+
+		echo '<div class="abftp-card"><h2>' . esc_html__( 'Export all user data', 'ab-free-theme-plugin' ) . '</h2>';
+		echo '<p>' . esc_html__( 'Exports contain personal data (names, emails, WhatsApp numbers, IP addresses) and private download-token hashes. Keep export files private — never publish or share them publicly.', 'ab-free-theme-plugin' ) . '</p>';
+		$exports = array(
+			'zip'  => array( __( 'Full backup ZIP (recommended)', 'ab-free-theme-plugin' ), __( 'All requests, tracking allowances, settings and the actual library ZIP files. Use this to move or restore the whole system.', 'ab-free-theme-plugin' ) ),
+			'json' => array( __( 'Data JSON', 'ab-free-theme-plugin' ), __( 'All requests, allowances and settings, plus library file details — without the ZIP files themselves.', 'ab-free-theme-plugin' ) ),
+			'csv'  => array( __( 'Requests CSV', 'ab-free-theme-plugin' ), __( 'All requester/user data in a spreadsheet-friendly CSV (no token hashes).', 'ab-free-theme-plugin' ) ),
+		);
+		foreach ( $exports as $type => $info ) {
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin:0 0 14px">';
+			wp_nonce_field( 'abftp_export' );
+			echo '<input type="hidden" name="action" value="abftp_export"><input type="hidden" name="export_type" value="' . esc_attr( $type ) . '">';
+			echo '<button class="button ' . ( 'zip' === $type ? 'button-primary' : '' ) . '">' . esc_html( $info[0] ) . '</button> ';
+			echo '<span class="description">' . esc_html( $info[1] ) . '</span></form>';
+		}
+		echo '</div>';
+
+		echo '<div class="abftp-card"><h2>' . esc_html__( 'Import user data', 'ab-free-theme-plugin' ) . '</h2>';
+		echo '<p>' . esc_html__( 'Import a full backup ZIP, a data JSON, or a requests CSV exported by this plugin.', 'ab-free-theme-plugin' ) . '</p>';
+		echo '<form method="post" enctype="multipart/form-data" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		wp_nonce_field( 'abftp_import' );
+		echo '<input type="hidden" name="action" value="abftp_import">';
+		echo '<p><label><strong>' . esc_html__( 'Import file (.zip, .json or .csv)', 'ab-free-theme-plugin' ) . '</strong><br><input type="file" name="abftp_import_file" accept=".zip,.json,.csv" required></label></p>';
+		echo '<p><label><input type="radio" name="import_mode" value="merge" checked> <strong>' . esc_html__( 'Merge (safe)', 'ab-free-theme-plugin' ) . '</strong> — ' . esc_html__( 'add new records, skip duplicates and library files that already exist. Nothing is deleted.', 'ab-free-theme-plugin' ) . '</label><br>';
+		echo '<label><input type="radio" name="import_mode" value="replace"> <strong>' . esc_html__( 'Replace all', 'ab-free-theme-plugin' ) . '</strong> — ' . esc_html__( 'delete ALL current requests and library files first, then import. Use only for a full restore.', 'ab-free-theme-plugin' ) . '</label></p>';
+		echo '<p><label><input type="checkbox" name="include_settings" value="1"> ' . esc_html__( 'Also import settings and per-person allowances (JSON/ZIP only)', 'ab-free-theme-plugin' ) . '</label></p>';
+		echo '<p><label><input type="checkbox" name="confirm_replace" value="1"> ' . esc_html__( 'I understand Replace all deletes current user data (required only for Replace all)', 'ab-free-theme-plugin' ) . '</label></p>';
+		echo '<button class="button button-primary">' . esc_html__( 'Import', 'ab-free-theme-plugin' ) . '</button>';
+		echo '</form></div></div>';
+	}
+
+	public static function handle_export() {
+		if ( ! current_user_can( 'manage_options' ) || ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ), 'abftp_export' ) ) {
+			wp_die( esc_html__( 'Security check failed.', 'ab-free-theme-plugin' ) );
+		}
+		$type  = isset( $_POST['export_type'] ) ? sanitize_key( wp_unslash( $_POST['export_type'] ) ) : 'zip';
+		$stamp = gmdate( 'Ymd-His' );
+		$data  = self::export_data();
+
+		if ( 'csv' === $type ) {
+			$columns = array( 'id', 'item_slug', 'item_name', 'category', 'user_name', 'email', 'whatsapp', 'message', 'status', 'download_count', 'download_expires', 'file_id', 'ip', 'user_agent', 'created_at', 'verified_at', 'fulfilled_at' );
+			nocache_headers();
+			header( 'Content-Type: text/csv; charset=utf-8' );
+			header( 'Content-Disposition: attachment; filename="ab-free-theme-plugin-requests-' . $stamp . '.csv"' );
+			$out = fopen( 'php://output', 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			fputcsv( $out, $columns );
+			foreach ( $data['requests'] as $row ) {
+				$line = array();
+				foreach ( $columns as $col ) {
+					$value = isset( $row[ $col ] ) ? (string) $row[ $col ] : '';
+					if ( '' !== $value && in_array( $value[0], array( '=', '+', '-', '@' ), true ) ) {
+						$value = "'" . $value; // Spreadsheet formula-injection guard.
+					}
+					$line[] = $value;
+				}
+				fputcsv( $out, $line );
+			}
+			fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			exit;
+		}
+
+		if ( 'json' === $type ) {
+			nocache_headers();
+			header( 'Content-Type: application/json; charset=utf-8' );
+			header( 'Content-Disposition: attachment; filename="ab-free-theme-plugin-backup-' . $stamp . '.json"' );
+			echo wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+			exit;
+		}
+
+		// Full backup ZIP: backup.json + library files.
+		if ( ! class_exists( 'ZipArchive' ) ) {
+			wp_die( esc_html__( 'ZipArchive is not available on this server. Use the JSON export instead.', 'ab-free-theme-plugin' ) );
+		}
+		global $wpdb;
+		$t         = self::tables();
+		$file_rows = $wpdb->get_results( "SELECT * FROM {$t['files']} ORDER BY id ASC" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$tmp       = self::private_dir() . '/export-' . bin2hex( random_bytes( 8 ) ) . '.zip';
+		$zip       = new ZipArchive();
+		if ( true !== $zip->open( $tmp, ZipArchive::CREATE | ZipArchive::OVERWRITE ) ) {
+			wp_die( esc_html__( 'Could not create the export ZIP.', 'ab-free-theme-plugin' ) );
+		}
+		$zip->addFromString( 'backup.json', wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) );
+		foreach ( (array) $file_rows as $file ) {
+			if ( file_exists( $file->file_path ) ) {
+				$zip->addFile( $file->file_path, 'files/' . $file->item_slug . '.zip' );
+			}
+		}
+		$zip->close();
+		nocache_headers();
+		header( 'Content-Type: application/zip' );
+		header( 'Content-Disposition: attachment; filename="ab-free-theme-plugin-full-backup-' . $stamp . '.zip"' );
+		header( 'Content-Length: ' . filesize( $tmp ) );
+		readfile( $tmp ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		unlink( $tmp ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		exit;
+	}
+
+	private static function import_redirect( $msg, $counts = array() ) {
+		$args = array(
+			'page'      => 'abftp-import-export',
+			'abftp_msg' => $msg,
+		);
+		foreach ( $counts as $key => $value ) {
+			$args[ $key ] = (int) $value;
+		}
+		wp_safe_redirect( add_query_arg( $args, admin_url( 'admin.php' ) ) );
+		exit;
+	}
+
+	public static function handle_import() {
+		if ( ! current_user_can( 'manage_options' ) || ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ), 'abftp_import' ) ) {
+			wp_die( esc_html__( 'Security check failed.', 'ab-free-theme-plugin' ) );
+		}
+		$mode             = isset( $_POST['import_mode'] ) && 'replace' === $_POST['import_mode'] ? 'replace' : 'merge'; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+		$include_settings = ! empty( $_POST['include_settings'] );
+		if ( 'replace' === $mode && empty( $_POST['confirm_replace'] ) ) {
+			self::import_redirect( 'import_confirm' );
+		}
+		if ( empty( $_FILES['abftp_import_file'] ) || UPLOAD_ERR_OK !== (int) $_FILES['abftp_import_file']['error'] ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+			self::import_redirect( 'no_file' );
+		}
+		$original = sanitize_file_name( wp_unslash( $_FILES['abftp_import_file']['name'] ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+		$tmp      = isset( $_FILES['abftp_import_file']['tmp_name'] ) ? sanitize_text_field( wp_unslash( $_FILES['abftp_import_file']['tmp_name'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+		$ext      = strtolower( pathinfo( $original, PATHINFO_EXTENSION ) );
+		if ( ! is_uploaded_file( $tmp ) || ! in_array( $ext, array( 'zip', 'json', 'csv' ), true ) ) {
+			self::import_redirect( 'import_bad_file' );
+		}
+
+		$data        = null;
+		$zip_entries = array();
+		if ( 'json' === $ext ) {
+			$data = json_decode( (string) file_get_contents( $tmp ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		} elseif ( 'csv' === $ext ) {
+			$data = self::parse_requests_csv( $tmp );
+		} else {
+			if ( ! class_exists( 'ZipArchive' ) ) {
+				self::import_redirect( 'import_bad_file' );
+			}
+			$zip = new ZipArchive();
+			if ( true !== $zip->open( $tmp ) ) {
+				self::import_redirect( 'import_bad_file' );
+			}
+			$json = $zip->getFromName( 'backup.json' );
+			$data = $json ? json_decode( $json, true ) : null;
+			if ( is_array( $data ) && ! empty( $data['files'] ) ) {
+				foreach ( $data['files'] as $file ) {
+					if ( ! empty( $file['archive_path'] ) ) {
+						$content = $zip->getFromName( $file['archive_path'] );
+						if ( false !== $content ) {
+							$zip_entries[ $file['archive_path'] ] = $content;
+						}
+					}
+				}
+			}
+			$zip->close();
+		}
+
+		if ( ! is_array( $data ) || ( isset( $data['plugin'] ) && 'ab-free-theme-plugin' !== $data['plugin'] ) || ! isset( $data['requests'] ) || ! is_array( $data['requests'] ) ) {
+			self::import_redirect( 'import_bad_file' );
+		}
+
+		global $wpdb;
+		$t = self::tables();
+
+		if ( 'replace' === $mode ) {
+			$old_files = $wpdb->get_results( "SELECT file_path FROM {$t['files']}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			foreach ( (array) $old_files as $old ) {
+				if ( $old->file_path && file_exists( $old->file_path ) ) {
+					unlink( $old->file_path ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+				}
+			}
+			$wpdb->query( "DELETE FROM {$t['requests']}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$wpdb->query( "DELETE FROM {$t['files']}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		}
+
+		// Library files first, so requests can be remapped to them.
+		$file_id_map   = array();
+		$imported_files = 0;
+		$skipped        = 0;
+		$dir            = self::private_dir();
+		foreach ( (array) ( isset( $data['files'] ) ? $data['files'] : array() ) as $file ) {
+			$slug = isset( $file['item_slug'] ) ? sanitize_title( $file['item_slug'] ) : '';
+			if ( ! $slug ) {
+				$skipped++;
+				continue;
+			}
+			$existing = self::get_file_for_slug( $slug );
+			if ( $existing && 'merge' === $mode ) {
+				if ( isset( $file['id'] ) ) {
+					$file_id_map[ (int) $file['id'] ] = (int) $existing->id;
+				}
+				$skipped++;
+				continue;
+			}
+			$archive_path = isset( $file['archive_path'] ) ? $file['archive_path'] : 'files/' . $slug . '.zip';
+			if ( ! isset( $zip_entries[ $archive_path ] ) || 'PK' !== substr( $zip_entries[ $archive_path ], 0, 2 ) ) {
+				$skipped++; // Metadata-only import (JSON/CSV): no file content to restore.
+				continue;
+			}
+			$stored = $dir . '/' . $slug . '-' . bin2hex( random_bytes( 8 ) ) . '.zip';
+			if ( false === file_put_contents( $stored, $zip_entries[ $archive_path ] ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
+				$skipped++;
+				continue;
+			}
+			chmod( $stored, 0600 ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			$row = array(
+				'item_slug'     => $slug,
+				'item_name'     => isset( $file['item_name'] ) ? sanitize_text_field( $file['item_name'] ) : $slug,
+				'file_path'     => $stored,
+				'original_name' => isset( $file['original_name'] ) ? sanitize_file_name( $file['original_name'] ) : $slug . '.zip',
+				'file_size'     => (int) filesize( $stored ),
+				'uploaded_by'   => get_current_user_id(),
+				'created_at'    => self::sanitize_datetime( isset( $file['created_at'] ) ? $file['created_at'] : '' ),
+				'updated_at'    => self::sanitize_datetime( isset( $file['updated_at'] ) ? $file['updated_at'] : '' ),
+			);
+			if ( 'replace' === $mode && ! empty( $file['id'] ) ) {
+				$row['id'] = (int) $file['id'];
+			}
+			$wpdb->insert( $t['files'], $row ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			if ( $wpdb->insert_id ) {
+				if ( isset( $file['id'] ) ) {
+					$file_id_map[ (int) $file['id'] ] = (int) $wpdb->insert_id;
+				}
+				$imported_files++;
+			} else {
+				unlink( $stored ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+				$skipped++;
+			}
+		}
+
+		$imported_requests = 0;
+		$statuses          = array( 'pending_verification', 'pending', 'fulfilled', 'rejected', 'expired', 'limit_reached' );
+		foreach ( $data['requests'] as $request ) {
+			$email = isset( $request['email'] ) ? sanitize_email( $request['email'] ) : '';
+			$slug  = isset( $request['item_slug'] ) ? sanitize_title( $request['item_slug'] ) : '';
+			$name  = isset( $request['user_name'] ) ? sanitize_text_field( $request['user_name'] ) : '';
+			if ( ! is_email( $email ) || ! $slug || '' === $name ) {
+				$skipped++;
+				continue;
+			}
+			$created = self::sanitize_datetime( isset( $request['created_at'] ) ? $request['created_at'] : '' );
+			if ( 'merge' === $mode ) {
+				$dupe = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$t['requests']} WHERE email = %s AND item_slug = %s AND created_at = %s LIMIT 1", $email, $slug, $created ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				if ( $dupe ) {
+					$skipped++;
+					continue;
+				}
+			}
+			$status  = isset( $request['status'] ) && in_array( $request['status'], $statuses, true ) ? $request['status'] : 'pending';
+			$file_id = 0;
+			if ( ! empty( $request['file_id'] ) && isset( $file_id_map[ (int) $request['file_id'] ] ) ) {
+				$file_id = $file_id_map[ (int) $request['file_id'] ];
+			} else {
+				$library = self::get_file_for_slug( $slug );
+				$file_id = $library ? (int) $library->id : 0;
+			}
+			if ( 'fulfilled' === $status && ! $file_id ) {
+				$status = ! empty( $request['verified_at'] ) ? 'pending' : 'pending_verification';
+			}
+			$row = array(
+				'item_slug'           => $slug,
+				'item_name'           => isset( $request['item_name'] ) ? sanitize_text_field( $request['item_name'] ) : $slug,
+				'category'            => isset( $request['category'] ) ? sanitize_text_field( $request['category'] ) : 'plugin',
+				'user_name'           => $name,
+				'email'               => $email,
+				'whatsapp'            => isset( $request['whatsapp'] ) ? sanitize_text_field( $request['whatsapp'] ) : '',
+				'message'             => isset( $request['message'] ) ? sanitize_textarea_field( $request['message'] ) : '',
+				'status'              => $status,
+				'verify_token_hash'   => isset( $request['verify_token_hash'] ) && preg_match( '/^[a-f0-9]{64}$/', $request['verify_token_hash'] ) ? $request['verify_token_hash'] : '',
+				'verify_expires'      => self::sanitize_datetime( isset( $request['verify_expires'] ) ? $request['verify_expires'] : '', true ),
+				'download_token_hash' => isset( $request['download_token_hash'] ) && preg_match( '/^[a-f0-9]{64}$/', $request['download_token_hash'] ) ? $request['download_token_hash'] : '',
+				'download_expires'    => self::sanitize_datetime( isset( $request['download_expires'] ) ? $request['download_expires'] : '', true ),
+				'download_count'      => isset( $request['download_count'] ) ? absint( $request['download_count'] ) : 0,
+				'file_id'             => $file_id,
+				'ip'                  => isset( $request['ip'] ) ? substr( sanitize_text_field( $request['ip'] ), 0, 64 ) : '',
+				'user_agent'          => isset( $request['user_agent'] ) ? substr( sanitize_text_field( $request['user_agent'] ), 0, 500 ) : '',
+				'created_at'          => $created,
+				'verified_at'         => self::sanitize_datetime( isset( $request['verified_at'] ) ? $request['verified_at'] : '', true ),
+				'fulfilled_at'        => self::sanitize_datetime( isset( $request['fulfilled_at'] ) ? $request['fulfilled_at'] : '', true ),
+			);
+			if ( 'replace' === $mode && ! empty( $request['id'] ) ) {
+				$row['id'] = (int) $request['id'];
+			}
+			$wpdb->insert( $t['requests'], $row ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			if ( $wpdb->insert_id ) {
+				$imported_requests++;
+			} else {
+				$skipped++;
+			}
+		}
+
+		if ( $include_settings ) {
+			if ( ! empty( $data['settings'] ) && is_array( $data['settings'] ) ) {
+				update_option( self::OPTION, self::sanitize_settings( $data['settings'] ) );
+			}
+			if ( isset( $data['allowances'] ) && is_array( $data['allowances'] ) ) {
+				$allowances = 'replace' === $mode ? array() : (array) get_option( 'abftp_allowances', array() );
+				foreach ( $data['allowances'] as $email => $extra ) {
+					if ( is_email( $email ) ) {
+						$allowances[ strtolower( $email ) ] = absint( $extra );
+					}
+				}
+				update_option( 'abftp_allowances', $allowances );
+			}
+		}
+
+		self::import_redirect(
+			'imported',
+			array(
+				'imp_r' => $imported_requests,
+				'imp_f' => $imported_files,
+				'imp_s' => $skipped,
+			)
+		);
+	}
+
+	private static function sanitize_datetime( $value, $nullable = false ) {
+		$value = is_string( $value ) ? trim( $value ) : '';
+		if ( '' === $value || '0000-00-00 00:00:00' === $value ) {
+			return $nullable ? null : current_time( 'mysql', true );
+		}
+		$time = strtotime( $value );
+		return $time ? gmdate( 'Y-m-d H:i:s', $time ) : ( $nullable ? null : current_time( 'mysql', true ) );
+	}
+
+	private static function parse_requests_csv( $path ) {
+		$handle = fopen( $path, 'r' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		if ( ! $handle ) {
+			return null;
+		}
+		$header = fgetcsv( $handle );
+		if ( ! $header ) {
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			return null;
+		}
+		$header   = array_map( 'trim', $header );
+		$requests = array();
+		while ( false !== ( $line = fgetcsv( $handle ) ) ) {
+			if ( count( $line ) === count( $header ) ) {
+				$requests[] = array_combine( $header, $line );
+			}
+		}
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		return array(
+			'plugin'   => 'ab-free-theme-plugin',
+			'requests' => $requests,
+			'files'    => array(),
+		);
 	}
 
 	/* --------------------------------------------------------- admin actions */

@@ -2,7 +2,7 @@
 Contributors: absiddikshakib
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 1.1.1
+Stable tag: 1.2.0
 License: GPL-2.0-or-later
 
 Searchable WordPress theme/plugin catalog with a free request and delivery system.
@@ -38,6 +38,9 @@ download tokens.
    expiry, max downloads and max free files per person.
 
 == Changelog ==
+
+= 1.2.0 =
+* Import / Export screen: full backup ZIP (all user data, allowances, settings and library files), data JSON and requests CSV export; merge or replace-all import with duplicate skipping.
 
 = 1.1.1 =
 * Sticky search bar now has a solid background so results do not show through it.
